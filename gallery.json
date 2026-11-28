@@ -1,0 +1,62 @@
+[
+  {
+    "code": "JESDOXQTHQCP",
+    "lyapunov": 0.4869,
+    "dimension": 1.157
+  },
+  {
+    "code": "JESDOXQTHRCP",
+    "lyapunov": 0.4256,
+    "dimension": 1.062
+  },
+  {
+    "code": "TRCAVIMTPNHB",
+    "lyapunov": 0.2618,
+    "dimension": 1.071
+  },
+  {
+    "code": "MMVENDPSCMDE",
+    "lyapunov": 0.1515,
+    "dimension": 1.069
+  },
+  {
+    "code": "PCDUOOPUXDJC",
+    "lyapunov": 0.4362,
+    "dimension": 1.185
+  },
+  {
+    "code": "RAEIJNTUWWOL",
+    "lyapunov": 0.2513,
+    "dimension": 1.222
+  },
+  {
+    "code": "KCGQYLBQOKMW",
+    "lyapunov": 0.4713,
+    "dimension": 1.057
+  },
+  {
+    "code": "LRWENKHVHMHT",
+    "lyapunov": 0.2433,
+    "dimension": 1.215
+  },
+  {
+    "code": "FUQMJUVNAMCN",
+    "lyapunov": 0.2218,
+    "dimension": 1.163
+  },
+  {
+    "code": "EYRYWHLWQOGY",
+    "lyapunov": 0.4363,
+    "dimension": 1.178
+  },
+  {
+    "code": "YXJOYRNVBBOF",
+    "lyapunov": 0.2567,
+    "dimension": 1.163
+  },
+  {
+    "code": "GGRMKWGSKMPX",
+    "lyapunov": 0.2829,
+    "dimension": 1.457
+  }
+]

@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "attractor-gallery": {
+      "command": "poetry",
+      "args": ["run", "python", "mcp_servers/attractor_gallery.py"]
+    }
+  }
+}
