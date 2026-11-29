@@ -17,6 +17,11 @@ mcp = {extras = ["cli"], version = "^1.28.0"}
 pytest = "^8.0"
 httpx = "^0.28"
 
+
+[tool.poetry.group.content.dependencies]
+pillow = "^13.0.0"
+imageio-ffmpeg = "^0.8.2"
+
 [build-system]
 requires = ["poetry-core"]
 build-backend = "poetry.core.masonry.api"

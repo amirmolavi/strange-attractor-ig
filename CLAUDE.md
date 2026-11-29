@@ -19,6 +19,16 @@ Build a **FastAPI + Plotly web app** that reproduces Sprott (1993): search for 2
 
 Keep `engine.py` framework-free so the math is testable in isolation; `main.py` is a thin layer over it.
 
+- **`content/`** — Instagram content pipeline, separate from the web app (Poetry group `content`: Pillow + imageio-ffmpeg's bundled ffmpeg).
+  - `formats.py` — single source of truth for sizes, layout boxes, safe zones and the validator. Posts/carousels default to 4:5 (1080×1350, the max the publishing API accepts); `portrait` 3:4 and `square` also offered; reels 1080×1920 H.264+AAC 30 fps with text kept in y 250–1500. Images are JPEG (API is JPEG-only); carousels ≤10 slides.
+  - `render.py` — vectorised orbit sampling, log-density shading, text (`Painter`), video writer with audio mux. `audio.py` — sonification (orbit x → pentatonic pitch, y → pan).
+  - `search.py` — fates (`classify`), aesthetic ranking (`beauty`, from the paper's survey), morph chains, sweeps, name→code, lattice bridging between codes.
+  - `produce.py` — every product (still, name, poster, morph, duet, butterfly, search, sweep, buildup, mutation/anatomy/palette carousels, daily batch). Each writes `content/out/<kind>-<slug>/` with media + `caption.txt` + `meta.json` and validates it. Producers must not print (MCP stdout); progress goes to `log`.
+  - `make.py` — CLI (`poetry run python -m content.make <cmd> ...`; `--quality draft` for fast previews).
+  - Final verdicts on any code go through `engine`'s gate; the vectorised Lyapunov screen is only a pre-filter. Content passes `seed=0` to `engine.correlation_dimension` so F — and therefore name→code results — are repeatable.
+  - Morph paths must avoid divergent maps (black frames) and long periodic windows (dim frames). Unrelated codes are often separated by non-chaotic regions; duets bridge via a chaotic lattice walk and fall back to a point-cloud ("particles") transition when none exists.
+- **`mcp_servers/attractor_content.py`** — MCP server over `content.produce` (registered in `.mcp.json`). `create_*` tools run as background jobs (wait `wait_seconds`, else return `job_id` for `get_job`) because reels exceed typical 60 s client timeouts. `preview` returns a JPEG thumbnail; file access is confined to `content/out/`.
+
 ## What the app implements (from the paper)
 
 The core is a 2D iterated quadratic map searched for chaotic (strange attractor) solutions. Any implementation revolves around four pieces that must stay mutually consistent:

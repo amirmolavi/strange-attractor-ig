@@ -246,6 +246,7 @@ def correlation_dimension(
     ys: NDArray[np.float64],
     num_samples: int = 500,
     num_pairs: int = 5000,
+    seed: int | None = None,
 ) -> float:
     """Estimate the correlation dimension using the Grassberger-Procaccia method.
 
@@ -253,7 +254,8 @@ def correlation_dimension(
     integral C(r) for a range of radii r, then estimates D2 from the log-log slope.
 
     Uses a subset of `num_samples` points from the orbit to keep computation
-    tractable, and evaluates `num_pairs` random pairs.
+    tractable, and evaluates `num_pairs` random pairs. Pass `seed` for a
+    repeatable estimate (the default draws fresh pairs, so F varies by ~±0.05).
     """
     n = len(xs)
     if n < num_samples:
@@ -265,7 +267,7 @@ def correlation_dimension(
     py = ys[indices]
 
     # Compute distances for random pairs
-    rng = np.random.default_rng()
+    rng = np.random.default_rng(seed)
     i_idx = rng.integers(0, num_samples, size=num_pairs)
     j_idx = rng.integers(0, num_samples, size=num_pairs)
     # Avoid self-pairs
