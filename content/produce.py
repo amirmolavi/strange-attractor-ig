@@ -139,6 +139,17 @@ def _ease(t: float) -> float:
     return t * t * (3 - 2 * t)
 
 
+def transit_fade(t: float, edge: float = 0.3) -> tuple[float, float]:
+    """(alpha of the 'from' label, alpha of the 'to' label) at transit fraction t.
+
+    The old label fades out over the first `edge` of the transit and the new one
+    fades in over the last `edge`, with nothing shown in between. With eased
+    motion, t = 0.7 is already ~80% of the way to the new shape.
+    """
+    return (min(1.0, max(0.0, 1 - t / edge)),
+            min(1.0, max(0.0, (t - (1 - edge)) / edge)))
+
+
 def _smooth_rows(rows: np.ndarray, window: int, loop: bool) -> np.ndarray:
     """Moving average along axis 0 (circular if the video loops)."""
     if window <= 1 or len(rows) < window:
@@ -447,17 +458,21 @@ def _morph_reel(kind: str, slug: str, keys: list[Key], move: float, loop: bool, 
             p = R.Painter(rgb)
             if headline:
                 p.headline(headline, s.head_y)
+            fade = (1.0, 0.0) if a is b else transit_fade(t)
             if a is b:
                 p.code(a.code, s)
                 p.stats(_stats(stats[a.code]), s)
             elif c is None:
-                p.code(a.code if t < 0.5 else b.code, s, alpha=0.45)
+                # Particles in flight belong to neither code: let the old one fade
+                # out and the new one fade in only once its shape has mostly formed.
+                for k, alpha in zip((a, b), fade):
+                    if alpha > 0:
+                        p.code(k.code, s, alpha=0.45 * alpha)
             else:
                 # Between keyframes the coefficients are off-grid; show the nearest
                 # code dimmed, so the letters tick over as the shape changes.
                 p.code(engine.nearest_code(list(c)), s, alpha=0.45)
-            for k, alpha in ((a, 1.0 if a is b else max(0.0, 1 - t / 0.3)),
-                             (b, 0.0 if a is b else max(0.0, (t - 0.7) / 0.3))):
+            for k, alpha in zip((a, b), fade):
                 if k.label and alpha > 0:
                     p.spaced(k.label.upper(), s.code_y - 95, 60, R.TEXT, alpha, tracking=0.25)
             yield p.img

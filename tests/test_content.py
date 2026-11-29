@@ -76,6 +76,18 @@ def test_sweep_starts_ordered_and_ends_chaotic():
     assert np.all(np.isfinite(sw.lyap))  # the whole slider range stays bounded
 
 
+def test_transit_labels_never_name_a_shape_before_it_forms():
+    # Mid-flight neither code is shown; the destination only appears once the
+    # eased motion is most of the way there.
+    assert P.transit_fade(0.0) == (1.0, 0.0)
+    assert P.transit_fade(0.5) == (0.0, 0.0)
+    assert P.transit_fade(1.0) == (0.0, 1.0)
+    for t in np.linspace(0, 1, 101):
+        _, to_alpha = P.transit_fade(t)
+        if to_alpha > 0:
+            assert P._ease(t) > 0.78
+
+
 def test_equations_text():
     ex, ey = P.equations(engine.decode(CODE))
     assert ex == "new x = −0.3 − 0.8x + 0.6x² − 0.9xy + 0.2y + 1.1y²"
