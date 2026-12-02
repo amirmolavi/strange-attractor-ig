@@ -33,7 +33,7 @@ class Note:
     pan: float = 0.0  # -1 left .. +1 right
     amp: float = 0.22
     dur: float = 0.9
-    kind: str = "pluck"  # "pluck", "thud", "bell"
+    kind: str = "pluck"  # "pluck", "thud", "bell", "bass", "pulse"
 
 
 def pitch(u: float, octaves: float = 2.6) -> float:
@@ -51,6 +51,17 @@ def _voice(note: Note) -> np.ndarray:
         env = np.exp(-t * 18)
         sig = np.sin(2 * np.pi * f * t * (1 - 0.3 * t)) + 0.15 * np.random.default_rng(1).normal(size=n)
         return sig * env
+    if note.kind == "bass":
+        # Soft floor: the root (A1, 55 Hz) with its octave, ringing long.
+        # `u` is ignored; the bass stays on the root so the melody stays in key.
+        env = np.minimum(t / 0.05, 1.0) * np.exp(-t * 1.2)
+        sig = np.sin(2 * np.pi * 55.0 * t) + 0.5 * np.sin(2 * np.pi * 110.0 * t)
+        return sig * env
+    if note.kind == "pulse":
+        # Gentle beat: a short low tap, much softer than a "thud".
+        env = np.exp(-t * 12)
+        sig = np.sin(2 * np.pi * 55.0 * t * (1 - 0.2 * t))
+        return sig * env
     f = pitch(note.u)
     attack = np.minimum(t / 0.006, 1.0)
     if note.kind == "bell":
@@ -63,8 +74,15 @@ def _voice(note: Note) -> np.ndarray:
     return sig * env
 
 
-def synth(notes: list[Note], seconds: float, drone: bool = True) -> np.ndarray:
-    """Mix notes into a (samples, 2) float array in [-1, 1]."""
+def synth(notes: list[Note], seconds: float, drone: bool = True, rich: bool = False) -> np.ndarray:
+    """Mix notes into a (samples, 2) float array in [-1, 1].
+
+    `rich` adds the bass floor and pulse from `rich_notes` and lengthens the
+    echo, so the sound has a bottom and a beat. Default (False) is the
+    original thin sonification, unchanged.
+    """
+    if rich:
+        notes = rich_notes(notes, seconds)
     total = int(seconds * RATE)
     out = np.zeros((total + RATE * 2, 2))
     for note in notes:
@@ -84,7 +102,7 @@ def synth(notes: list[Note], seconds: float, drone: bool = True) -> np.ndarray:
         pad = 0.035 * (np.sin(2 * np.pi * 55 * t) + 0.6 * np.sin(2 * np.pi * 82.5 * t)) * (0.6 + 0.4 * swell)
         fade = np.minimum(1, np.minimum(t / 1.5, (seconds - t) / 1.5))
         out += (pad * fade)[:, None]
-    out = _echo(out)
+    out = _echo(out, delay=0.31, feedback=0.38, taps=8) if rich else _echo(out)
     peak = np.max(np.abs(out)) or 1.0
     out = out / max(peak, 1.0) * 0.89  # normalise only if clipping
     # Short fades so the loop point doesn't click.
@@ -106,6 +124,23 @@ def _echo(x: np.ndarray, delay: float = 0.27, feedback: float = 0.32, taps: int 
         src = x[:-shift] if k % 2 == 0 else x[:-shift, ::-1]
         out[shift:] += src * feedback**k
     return out
+
+
+def bass_notes(seconds: float, interval: float = 2.0, amp: float = 0.14) -> list[Note]:
+    """Soft root notes (A1), one every `interval` seconds, for the rich mix."""
+    return [Note(t, 0.0, 0.0, amp, 1.8, "bass")
+            for t in np.arange(0.0, seconds, interval)]
+
+
+def pulse_notes(seconds: float, interval: float = 0.5, amp: float = 0.07) -> list[Note]:
+    """Gentle beat, one soft tap every `interval` seconds, for the rich mix."""
+    return [Note(t, 0.0, 0.0, amp, 0.3, "pulse")
+            for t in np.arange(0.0, seconds, interval)]
+
+
+def rich_notes(notes: list[Note], seconds: float) -> list[Note]:
+    """A melody plus its bass floor and pulse: the richer arrangement."""
+    return list(notes) + bass_notes(seconds) + pulse_notes(seconds)
 
 
 def write_wav(samples: np.ndarray, path: Path) -> None:

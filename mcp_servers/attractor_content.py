@@ -39,6 +39,8 @@ from mcp.server.fastmcp import FastMCP, Image  # noqa: E402
 from PIL import Image as PILImage  # noqa: E402
 
 from content import formats as FM  # noqa: E402
+from content import lorenz as LZ  # noqa: E402
+from content import maps as M  # noqa: E402
 from content import produce as P  # noqa: E402
 from content import render as R  # noqa: E402
 from content import search as S  # noqa: E402
@@ -52,7 +54,13 @@ mcp = FastMCP(
         "find_attractors to get codes, then a create_* tool. Create tools return a job; if "
         "status is 'running', poll get_job. Formats: 'post' (4:5, default, API-safe), "
         "'portrait' (3:4, in-app only), 'square' (1:1); reels are always 9:16. Use "
-        "preview to look at a result before publishing; caption text is in the result."
+        "preview to look at a result before publishing; caption text is in the result. "
+        "Stills and morphs take color_mode: 'palette' (default), 'heat', 'age' or 'speed'. "
+        "Reels take rich_audio=true for a fuller sound (bass + pulse + longer reverb). "
+        "Also: create_lorenz_reel (3D butterfly), create_zoom_reel (fractal zoom-dive), "
+        "create_map_still (other map families: henon, ikeda, chirikov, de_jong, clifford, "
+        "gumowski_mira), create_wallpaper (9:16 phone wallpaper) and create_plotter_drawing "
+        "(pen-plotter SVG)."
     ),
 )
 
@@ -129,6 +137,7 @@ def _inside_out(path: str) -> Path:
 def list_formats() -> dict[str, Any]:
     """Output formats with pixel sizes and ratios, palettes and quality levels."""
     return {"formats": FM.describe(), "palettes": list(R.PALETTES), "quality": list(P.QUALITY),
+            "color_modes": list(R.COLOR_MODES), "map_families": list(M.MAPS),
             "carousel_max_slides": FM.CAROUSEL_MAX_SLIDES,
             "reel": {"fps": FM.REEL_FPS, "codec": "H.264 + AAC", "size": "1080x1920"}}
 
@@ -171,11 +180,15 @@ async def find_attractors(count: int = 5, seed: int = 0) -> dict[str, Any]:
 @mcp.tool()
 async def create_still(code: str, format: str = "post", palette: str = "ember",
                        rotate: bool = False, bare: bool = False, headline: str | None = None,
-                       quality: str = "final", wait_seconds: float = 40) -> dict[str, Any]:
+                       quality: str = "final", color_mode: str = "palette",
+                       wait_seconds: float = 40) -> dict[str, Any]:
     """Single feed image of an attractor with its code and L/F underneath.
-    format: post (4:5) | portrait (3:4) | square. bare=True drops all text."""
+    format: post (4:5) | portrait (3:4) | square. bare=True drops all text.
+    color_mode: palette (density through the palette) | heat (black-red-yellow-white)
+    | age (the shape colours itself rainbow over time) | speed (fast stretches stand out)."""
     return await _submit("still", P.still, dict(code=code, format=format, palette=palette,
-                         rotate=rotate, bare=bare, headline=headline, quality=quality), wait_seconds)
+                         rotate=rotate, bare=bare, headline=headline, quality=quality,
+                         color_mode=color_mode), wait_seconds)
 
 
 @mcp.tool()
@@ -199,12 +212,16 @@ async def create_poster(code: str, width_in: float = 16, height_in: float = 20, 
 @mcp.tool()
 async def create_morph_reel(codes: list[str], auto: int = 0, seed: int = 0, hold: float = 1.2,
                             move: float = 3.0, loop: bool = True, palette: str = "ember",
-                            quality: str = "final", wait_seconds: float = 40) -> dict[str, Any]:
+                            quality: str = "final", rich_audio: bool = False,
+                            color_mode: str = "palette",
+                            wait_seconds: float = 40) -> dict[str, Any]:
     """9:16 reel morphing smoothly between attractors, with sonified audio.
     Pass 2+ codes, or one code and auto=N to build an N-attractor chain whose
-    in-between frames never blow up or collapse."""
+    in-between frames never blow up or collapse. rich_audio=true adds a soft
+    bass voice, a gentle pulse and longer reverb. color_mode as in create_still."""
     return await _submit("morph", P.morph, dict(codes=codes, auto=auto, seed=seed, hold=hold,
-                         move=move, loop=loop, palette=palette, quality=quality), wait_seconds)
+                         move=move, loop=loop, palette=palette, quality=quality,
+                         rich_audio=rich_audio, color_mode=color_mode), wait_seconds)
 
 
 @mcp.tool()
@@ -250,6 +267,52 @@ async def create_buildup_reel(code: str, seconds: float = 13.0, palette: str = "
     """9:16 reel drawing the attractor point by point, from 1 to millions."""
     return await _submit("buildup", P.buildup, dict(code=code, seconds=seconds, palette=palette,
                          quality=quality), wait_seconds)
+
+
+@mcp.tool()
+async def create_lorenz_reel(seconds: float = 12.0, palette: str = "ember",
+                             quality: str = "final", spin: float = 0.5,
+                             wait_seconds: float = 40) -> dict[str, Any]:
+    """9:16 reel: the Lorenz butterfly in 3D (sigma 10, rho 28, beta 8/3), the
+    camera circling it slowly. Audio: the orbit's height as notes."""
+    return await _submit("lorenz", P.lorenz_reel, dict(seconds=seconds, palette=palette,
+                         quality=quality, spin=spin), wait_seconds)
+
+
+@mcp.tool()
+async def create_zoom_reel(code: str, palette: str = "ember", seconds: float = 12.0,
+                           zoom: float = 16.0, quality: str = "final",
+                           wait_seconds: float = 40) -> dict[str, Any]:
+    """9:16 reel: a slow zoom into the densest fold of an attractor — new
+    structure at every level, like a fractal zoom-dive."""
+    return await _submit("zoom", P.zoom_dive, dict(code=code, palette=palette, seconds=seconds,
+                         zoom=zoom, quality=quality), wait_seconds)
+
+
+@mcp.tool()
+async def create_map_still(family: str, format: str = "post", palette: str = "ember",
+                           quality: str = "final", wait_seconds: float = 40) -> dict[str, Any]:
+    """Single feed image of a non-Sprott map family: henon, ikeda, chirikov,
+    de_jong, clifford or gumowski_mira. These have no 12-letter code."""
+    return await _submit("map", P.map_still, dict(family=family, format=format, palette=palette,
+                         quality=quality), wait_seconds)
+
+
+@mcp.tool()
+async def create_wallpaper(code: str, palette: str = "ember", quality: str = "final",
+                           wait_seconds: float = 40) -> dict[str, Any]:
+    """A 9:16 phone wallpaper (1080x1920 PNG) of an attractor, full-bleed."""
+    return await _submit("wallpaper", P.wallpaper, dict(code=code, palette=palette,
+                         quality=quality), wait_seconds)
+
+
+@mcp.tool()
+async def create_plotter_drawing(code: str, points: int = 4000,
+                                 wait_seconds: float = 40) -> dict[str, Any]:
+    """A pen-plotter drawing (SVG): one dot per orbit point (a discrete map's
+    orbit hops, so stipple is the honest plotter form). Black on white, ready
+    to plot or laser-cut."""
+    return await _submit("plotter", P.plotter, dict(code=code, points=points), wait_seconds)
 
 
 @mcp.tool()

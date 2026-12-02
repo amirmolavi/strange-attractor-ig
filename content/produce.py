@@ -31,6 +31,8 @@ from PIL import Image
 from app import engine
 from content import audio as A
 from content import formats as FM
+from content import lorenz as LZ
+from content import maps as M
 from content import render as R
 from content import search as S
 from content.formats import Box, Spec
@@ -182,11 +184,11 @@ def _framing(coeff_list: list[np.ndarray], rotate: bool, loop: bool
 
 
 def _write_reel(folder: Path, name: str, frames: Iterator[Image.Image], n_frames: int,
-                notes: list[A.Note], log: Log, drone: bool = True) -> str:
+                notes: list[A.Note], log: Log, drone: bool = True, rich_audio: bool = False) -> str:
     s = FM.spec("reel")
     seconds = n_frames / FPS
     wav = folder / "_audio.wav"
-    A.write_wav(A.synth(notes, seconds, drone=drone), wav)
+    A.write_wav(A.synth(notes, seconds, drone=drone, rich=rich_audio), wav)
     path = folder / f"{name}.mp4"
     writer = R.VideoWriter(path, s, fps=FPS, audio=wav)
     t0 = time.time()
@@ -242,26 +244,30 @@ def describe(code: str) -> dict:
 
 def still(code: str, format: str = "post", palette: str = "ember", rotate: bool = False,
           bare: bool = False, headline: str | None = None, quality: str = "final",
-          log: Log = _quiet) -> Product:
+          color_mode: str = "palette", log: Log = _quiet) -> Product:
     """One high-quality image of a code, with its code and L/F underneath."""
     code, s, q = clean(code), FM.spec(format), _scale(quality)
     _check(palette)
+    if color_mode not in R.COLOR_MODES:
+        raise ValueError(f"unknown colour mode {color_mode!r}; choose from {R.COLOR_MODES}")
     if s.kind != "image":
         raise ValueError("still needs an image format (post, portrait, square)")
     info = _info(code)
     rgb, _ = R.draw_attractor(info["coefficients"], s, s.art_box(headline=bool(headline)),
-                              palette, points=int(16e6 * q), ss=2, rotate=rotate, seeds=16384)
+                              palette, points=int(16e6 * q), ss=2, rotate=rotate, seeds=16384,
+                              color_mode=color_mode)
     p = R.Painter(rgb)
     if not bare:
         if headline:
             p.headline(headline, s.head_y)
         p.code(code, s)
         p.stats(_stats(info), s)
-    folder = _folder("still", f"{code}-{format}-{palette}")
+    folder = _folder("still", f"{code}-{format}-{palette}"
+                     + (f"-{color_mode}" if color_mode != "palette" else ""))
     R.save_jpeg(p.img, folder / "image.jpg")
     caption = f"{code}\n\n{EXPLAINER}\n\n{_stats(info)}\n\n{HASHTAGS}"
     return _finish(folder, "still", "image", format, ["image.jpg"], caption,
-                   {**info, "palette": palette})
+                   {**info, "palette": palette, "color_mode": color_mode})
 
 
 def name_post(name: str, format: str = "post", palette: str = "ice", rotate: bool = False,
@@ -349,7 +355,7 @@ class Key:
 
 def _morph_reel(kind: str, slug: str, keys: list[Key], move: float, loop: bool, palette: str,
                 rotate: bool, q: float, headline: str | None, caption: str, extra: dict,
-                log: Log) -> Product:
+                log: Log, rich_audio: bool = False, color_mode: str = "palette") -> Product:
     s = FM.spec("reel")
     stats = {k.code: _info(k.code) for k in keys}
     # Anchors are the named keyframes; waypoints between two anchors form one
@@ -454,7 +460,8 @@ def _morph_reel(kind: str, slug: str, keys: list[Key], move: float, loop: bool, 
             if c is None:
                 rgb = particles(a, b, t)
             else:
-                rgb, _ = R.draw_attractor(c, s, box, palette, points, rotate=rotate, b=bb)
+                rgb, _ = R.draw_attractor(c, s, box, palette, points, rotate=rotate, b=bb,
+                                          color_mode=color_mode)
             p = R.Painter(rgb)
             if headline:
                 p.headline(headline, s.head_y)
@@ -478,7 +485,8 @@ def _morph_reel(kind: str, slug: str, keys: list[Key], move: float, loop: bool, 
             yield p.img
 
     folder = _folder(kind, slug)
-    name = _write_reel(folder, "reel", gen(), len(frames), notes, log)
+    name = _write_reel(folder, "reel", gen(), len(frames), notes, log,
+                        rich_audio=rich_audio)
     return _finish(folder, kind, "reel", "reel", [name], caption,
                    {"keyframes": [asdict(k) for k in keys], "seconds": len(frames) / FPS,
                     "palette": palette, "stats": {c: {"lyapunov": i["lyapunov"], "dimension": i["dimension"]}
@@ -487,7 +495,8 @@ def _morph_reel(kind: str, slug: str, keys: list[Key], move: float, loop: bool, 
 
 def morph(codes: list[str], auto: int = 0, seed: int = 0, hold: float = 1.2, move: float = 3.0,
           loop: bool = True, palette: str = "ember", rotate: bool = False,
-          allow_windows: bool = False, quality: str = "final", log: Log = _quiet) -> Product:
+          allow_windows: bool = False, quality: str = "final", log: Log = _quiet,
+          rich_audio: bool = False, color_mode: str = "palette") -> Product:
     """Reel morphing between attractors (or an auto-built chain from codes[0])."""
     _check(palette)
     q = _scale(quality)
@@ -507,12 +516,21 @@ def morph(codes: list[str], auto: int = 0, seed: int = 0, hold: float = 1.2, mov
     caption = (" → ".join(codes) + f"\n\n{EXPLAINER}\n\nBetween the named shapes the numbers "
                f"slide smoothly off the grid, so you're watching one equation bend into "
                f"another. The sound is the orbit itself: each note is one point.\n\n{HASHTAGS}")
-    return _morph_reel("morph", f"{codes[0]}-{len(codes)}-{palette}", keys, move, loop, palette,
-                       rotate, q, None, caption, {"codes": codes, "warnings": warnings}, log)
+    slug = f"{codes[0]}-{len(codes)}-{palette}"
+    if rich_audio:
+        slug += "-rich"  # the A/B pair must land in different folders
+    if color_mode != "palette":
+        slug += f"-{color_mode}"
+    return _morph_reel("morph", slug, keys, move, loop, palette,
+                       rotate, q, None, caption,
+                       {"codes": codes, "warnings": warnings, "rich_audio": rich_audio,
+                        "color_mode": color_mode}, log,
+                       rich_audio=rich_audio, color_mode=color_mode)
 
 
 def duet(name_a: str, name_b: str, palette: str = "ember", seed: int = 0, hold: float = 1.6,
-         move: float = 4.0, quality: str = "final", log: Log = _quiet) -> Product:
+         move: float = 4.0, quality: str = "final", log: Log = _quiet,
+         rich_audio: bool = False) -> Product:
     """Reel morphing between two people's name-attractors and back."""
     _check(palette)
     q = _scale(quality)
@@ -544,10 +562,11 @@ def duet(name_a: str, name_b: str, palette: str = "ember", seed: int = 0, hold: 
     slug = "".join(ch for ch in f"{name_a}-{name_b}".lower() if ch.isalnum() or ch == "-")
     return _morph_reel("duet", slug, keys, move, True, palette, False, q, headline, caption,
                        {"names": [name_a, name_b], "codes": [a, b], "waypoints": there + back,
-                        "transition": transition}, log)
+                        "transition": transition}, log, rich_audio=rich_audio)
 
 
-def butterfly(code: str, palette: str = "ember", quality: str = "final", log: Log = _quiet) -> Product:
+def butterfly(code: str, palette: str = "ember", quality: str = "final", log: Log = _quiet,
+            rich_audio: bool = False) -> Product:
     """Reel: two points 0.000001 apart, followed until they part ways."""
     _check(palette)
     code, s, q = clean(code), FM.spec("reel"), _scale(quality)
@@ -645,7 +664,8 @@ def butterfly(code: str, palette: str = "ember", quality: str = "final", log: Lo
             yield p.img
 
     folder = _folder("butterfly", f"{code}-{palette}")
-    name = _write_reel(folder, "reel", gen(), n_frames, notes, log)
+    name = _write_reel(folder, "reel", gen(), n_frames, notes, log,
+                        rich_audio=rich_audio)
     caption = (f"Two starting points, 0.000001 apart, on the same strange attractor ({code}).\n\n"
                f"They agree for a while, then the gap doubles every ~{1 / info['lyapunov']:.1f} "
                f"steps (L = {info['lyapunov']:.2f} bits per step) until after {split} steps they "
@@ -661,7 +681,7 @@ FATE_LABEL = {"diverges": ("BLOWS UP", R.RED), "fixed point": ("FIXED POINT", R.
 
 
 def search_reel(seed: int = 0, palette: str = "ember", max_tries: int = 400,
-                quality: str = "final", log: Log = _quiet) -> Product:
+                quality: str = "final", log: Log = _quiet, rich_audio: bool = False) -> Product:
     """Reel: random codes flash past, labelled with their fate, until chaos."""
     _check(palette)
     s, q = FM.spec("reel"), _scale(quality)
@@ -771,7 +791,8 @@ def search_reel(seed: int = 0, palette: str = "ember", max_tries: int = 400,
                 yield p.img
 
     folder = _folder("search", f"{code}-seed{seed}")
-    name = _write_reel(folder, "reel", gen(), n_frames, notes, log)
+    name = _write_reel(folder, "reel", gen(), n_frames, notes, log,
+                        rich_audio=rich_audio)
     n_div = sum(f == "diverges" for _, f in tries)
     caption = (f"I rolled random equations until one was chaotic. It took {n_try} tries: "
                f"{n_div} blew up to infinity, {n_try - 1 - n_div} settled into a dot or a loop, "
@@ -783,7 +804,7 @@ def search_reel(seed: int = 0, palette: str = "ember", max_tries: int = 400,
 
 
 def sweep(code: str, position: int | None = None, seconds: float = 12.0, palette: str = "ember",
-          quality: str = "final", log: Log = _quiet) -> Product:
+          quality: str = "final", log: Log = _quiet, rich_audio: bool = False) -> Product:
     """Reel: slide one coefficient from order into chaos, with a live L plot.
 
     `position` is 1-based (a1..a12) or None to pick the most dramatic one.
@@ -839,7 +860,8 @@ def sweep(code: str, position: int | None = None, seconds: float = 12.0, palette
             yield p.img
 
     folder = _folder("sweep", f"{code}-a{pos + 1}-{palette}")
-    name = _write_reel(folder, "reel", gen(), len(vals), notes, log)
+    name = _write_reel(folder, "reel", gen(), len(vals), notes, log,
+                        rich_audio=rich_audio)
     caption = (f"Same equations, one number turned slowly (a{pos + 1}, from {sw.lo:+.2f} to "
                f"{sw.hi:+.2f}; starting code {code}).\n\nThe graph is the Lyapunov exponent L: "
                f"below zero the motion is orderly (a dot or a loop), above zero it's chaos. "
@@ -850,7 +872,7 @@ def sweep(code: str, position: int | None = None, seconds: float = 12.0, palette
 
 
 def buildup(code: str, seconds: float = 13.0, palette: str = "ember", quality: str = "final",
-            log: Log = _quiet) -> Product:
+            log: Log = _quiet, rich_audio: bool = False) -> Product:
     """Reel: the attractor drawn point by point, from 1 to millions."""
     _check(palette)
     code, s, q = clean(code), FM.spec("reel"), _scale(quality)
@@ -914,12 +936,156 @@ def buildup(code: str, seconds: float = 13.0, palette: str = "ember", quality: s
             yield p.img
 
     folder = _folder("buildup", f"{code}-{palette}")
-    name = _write_reel(folder, "reel", gen(), n_frames, notes, log)
+    name = _write_reel(folder, "reel", gen(), n_frames, notes, log,
+                        rich_audio=rich_audio)
     caption = (f"Start with one point. Plug it into two equations, get the next point. Repeat "
                f"{n_max:,} times.\n\nThe points never repeat and never escape. They pile up "
                f"on a shape: a strange attractor ({code}).\n\n{EXPLAINER}\n\n{HASHTAGS}")
     return _finish(folder, "buildup", "reel", "reel", [name], caption,
                    {**info, "points": n_max, "seconds": n_frames / FPS, "palette": palette})
+
+
+# ---------------------------------------------------------------------------
+# 3D Lorenz
+# ---------------------------------------------------------------------------
+
+def lorenz_reel(seconds: float = 12.0, palette: str = "ember", quality: str = "final",
+                spin: float = 0.5, log: Log = _quiet) -> Product:
+    """Reel: the Lorenz butterfly in 3D, the camera circling it slowly.
+
+    The orbit is integrated once, then each frame is the same points projected
+    from a new camera angle, shaded with the same palettes as the 2D shapes.
+    """
+    _check(palette)
+    s, q = FM.spec("reel"), _scale(quality)
+    n_points = int(1_000_000 * q)
+    log(f"integrating the Lorenz orbit ({n_points:,} points) ...")
+    pts = LZ.lorenz_orbit(n_points)
+    b = LZ.union_bounds(pts)
+    box = s.art_box(headline=True, panel=True)
+    view = R.fit_view(b, box)
+    n_frames = int(seconds * FPS)
+    zmin, zmax = float(pts[:, 2].min()), float(pts[:, 2].max())
+    xmin, xmax = float(pts[:, 0].min()), float(pts[:, 0].max())
+
+    notes = []
+    t = 0.0
+    while t < seconds:
+        i = min(int(t / seconds * n_points), n_points - 1)
+        u = (pts[i, 2] - zmin) / max(zmax - zmin, 1e-9)
+        pan = 2 * (pts[i, 0] - xmin) / max(xmax - xmin, 1e-9) - 1
+        notes.append(A.Note(t, float(u), float(np.clip(pan, -0.8, 0.8)), 0.18, 0.9, "bell"))
+        t += 0.2
+
+    def gen():
+        for f in range(n_frames):
+            u, v, _ = LZ.project(pts, spin * f / FPS)
+            # for_spec turns directions on for "spectrum", whose hue comes from
+            # the jump direction — without it spectrum is just a grey ramp.
+            canvas = R.Canvas.for_spec(s, view, palette)
+            canvas.add(u, v)
+            p = R.Painter(canvas.shade(palette))
+            p.headline("The Lorenz attractor", s.head_y)
+            p.text("the butterfly, in 3D — one slow turn around it", s.panel_box().cy, 30,
+                   R.MUTED, font="regular")
+            p.text("sigma 10  ·  rho 28  ·  beta 8/3", s.stats_y, 28, R.MUTED)
+            yield p.img
+
+    folder = _folder("lorenz", palette)
+    name = _write_reel(folder, "reel", gen(), n_frames, notes, log)
+    caption = (f"The Lorenz attractor, in 3D.\n\nThree equations, three numbers "
+               f"(sigma 10, rho 28, beta 8/3), and the orbit never repeats — it circles "
+               f"two lobes and switches between them unpredictably. That's the butterfly "
+               f"effect you can see.\n\nThe sound is the orbit's height: higher notes when "
+               f"it climbs.\n\n{HASHTAGS}")
+    return _finish(folder, "lorenz", "reel", "reel", [name], caption,
+                   {"system": "lorenz", "sigma": LZ.SIGMA, "rho": LZ.RHO, "beta": LZ.BETA,
+                    "spin": spin, "seconds": seconds, "palette": palette})
+
+
+def _dense_centre(coeffs) -> tuple[float, float]:
+    """Centre of the densest cell of a coarse histogram of the attractor.
+
+    The zoom dives into the busiest fold, where new structure keeps appearing.
+    """
+    orbits = R.Orbits(coeffs, seeds=1024, transient=400)
+    xs, ys = orbits.advance(200)
+    ok = np.isfinite(xs) & np.isfinite(ys)
+    b = R.bounds_of(xs, ys)
+    hist, xe, ye = np.histogram2d(xs[ok], ys[ok], bins=128,
+                                  range=[[b[0], b[1]], [b[2], b[3]]])
+    ix, iy = np.unravel_index(int(np.argmax(hist)), hist.shape)
+    return 0.5 * (xe[ix] + xe[ix + 1]), 0.5 * (ye[iy] + ye[iy + 1])
+
+
+def _zoom_views(code: str, box: Box, seconds: float, zoom: float) -> list[R.View]:
+    """Per-frame views: log-interpolated zoom from the whole shape to `zoom`x.
+
+    The view starts centred on the whole shape, then glides to the densest
+    fold as it zooms in — centring on the fold from frame 0 would push the
+    rest of the shape out of frame and under the headline. Only the scale
+    grows after that, so the camera glides in without drifting.
+    """
+    coeffs = engine.decode(code)
+    b = R.bounds(coeffs)
+    cx, cy = _dense_centre(coeffs)
+    bcx, bcy = 0.5 * (b[0] + b[1]), 0.5 * (b[2] + b[3])
+    full = R.fit_view(b, box)
+    n = int(seconds * FPS)
+    views = []
+    for f in range(n):
+        t = f / max(n - 1, 1)
+        # Reach the fold by a third of the way in, then stay on it.
+        u = min(1.0, t * 3.0)
+        views.append(R.View(cx=bcx + (cx - bcx) * u, cy=bcy + (cy - bcy) * u,
+                            scale=full.scale * zoom ** t, px=box.cx, py=box.cy))
+    return views
+
+
+def zoom_dive(code: str, palette: str = "ember", seconds: float = 12.0, zoom: float = 16.0,
+              quality: str = "final", log: Log = _quiet) -> Product:
+    """Reel: a slow zoom into the densest fold of a shape, new structure at
+    every level — a fractal zoom-dive.
+
+    Each frame renders the attractor clipped to its own zoomed view (points
+    outside the box fall off the canvas, so no halo of surrounding structure
+    leaks in — the bug fixed in the Chaos 101 zoom stills). Exposure is pinned
+    from the first frame so brightness doesn't flicker as the view tightens.
+    """
+    _check(palette)
+    code, s, q = clean(code), FM.spec("reel"), _scale(quality)
+    info = _info(code)
+    c = info["coefficients"]
+    box = s.art_box(headline=True, panel=True)
+    views = _zoom_views(code, box, seconds, zoom)
+    n_frames = len(views)
+    points = int(3e6 * q)
+    orbits = R.Orbits(c, seeds=8192)
+    notes = A.orbit_notes([np.asarray(c)] * n_frames, [R.bounds(c)] * n_frames, FPS, rate=5.0)
+    log(f"zooming {zoom:g}x into the densest fold over {seconds:g}s ...")
+
+    def gen():
+        ref = None
+        for f, view in enumerate(views):
+            canvas = R.Canvas.for_spec(s, view, palette)
+            canvas.fill(orbits, points)
+            if ref is None:
+                ref = canvas.exposure_ref()
+            p = R.Painter(canvas.shade(palette, ref=ref))
+            p.headline("Zoom in forever", s.head_y)
+            t = f / max(n_frames - 1, 1)
+            p.text(f"{zoom ** t:.1f}x", s.panel_box().cy, 56, R.TEXT, font="bold")
+            p.code(code, s)
+            p.stats(_stats(info), s)
+            yield p.img
+
+    folder = _folder("zoom", f"{code}-{palette}")
+    name = _write_reel(folder, "reel", gen(), n_frames, notes, log)
+    caption = (f"Zoom into one shape, {zoom:g}x deep.\n\nSlide 1 of Chaos 101 showed "
+               f"the whole shape; here it is in motion: the pattern repeats inside "
+               f"itself, forever. That's what a fractal is.\n\n{code}\n\n{HASHTAGS}")
+    return _finish(folder, "zoom", "reel", "reel", [name], caption,
+                   {**info, "zoom": zoom, "seconds": seconds, "palette": palette})
 
 
 # ---------------------------------------------------------------------------
@@ -1161,6 +1327,80 @@ def palette_carousel(code: str, format: str = "post", palettes: list[str] | None
                f"Which one goes on the wall? Comment a number.\n\n{code}\n\n{EXPLAINER}\n\n{HASHTAGS}")
     return _finish(folder, "palettes", "carousel", format, files, caption,
                    {**info, "palettes": palettes})
+
+
+def map_still(family: str, format: str = "post", palette: str = "ember",
+              quality: str = "final", log: Log = _quiet) -> Product:
+    """One image of a non-Sprott map family (Hénon, Ikeda, ...).
+
+    These maps have no 12-letter code — the family name is the identity.
+    """
+    if family not in M.MAPS:
+        raise ValueError(f"unknown map family {family!r}; choose from {', '.join(M.MAPS)}")
+    s, q = FM.spec(format), _scale(quality)
+    _check(palette)
+    if s.kind != "image":
+        raise ValueError("map stills need an image format (post, portrait, square)")
+    rgb, _ = M.draw_map(family, s, s.art_box(headline=True), palette,
+                        points=int(16e6 * q), ss=2)
+    p = R.Painter(rgb)
+    p.headline(M.DESCRIPTIONS[family].split(" — ")[0], s.head_y, size=44)
+    p.text(M.DESCRIPTIONS[family].split(" — ")[1], s.stats_y, 28, R.MUTED, font="regular")
+    folder = _folder("map", f"{family}-{format}-{palette}")
+    R.save_jpeg(p.img, folder / "image.jpg")
+    caption = (f"{M.DESCRIPTIONS[family]}.\n\nNot a Sprott attractor — a different "
+               f"recipe, same idea: simple rules, iterated millions of times, and chaos "
+               f"settles onto a shape.\n\n{HASHTAGS}")
+    return _finish(folder, "map", "image", format, ["image.jpg"], caption,
+                   {"family": family, "description": M.DESCRIPTIONS[family], "palette": palette})
+
+
+def wallpaper(code: str, palette: str = "ember", quality: str = "final",
+              log: Log = _quiet) -> Product:
+    """A 9:16 phone wallpaper: the attractor full-bleed, 1080x1920 PNG."""
+    code, q = clean(code), _scale(quality)
+    _check(palette)
+    info = _info(code)
+    c = info["coefficients"]
+    b = R.bounds(c)
+    if b is None:
+        raise ValueError(f"{code} diverges: nothing to draw")
+    W, H = 1080, 1920
+    m = 60
+    view = R.fit_view(b, Box(m, m, W - m, H - m), margin=0.02)
+    canvas = R.Canvas(W, H, view, ss=2, directions=palette == "spectrum")
+    canvas.fill(R.Orbits(c, seeds=16384), int(16e6 * q))
+    p = R.Painter(canvas.shade(palette))
+    p.spaced(code, H - 90, 40, R.MUTED, tracking=0.5)
+    folder = _folder("wallpaper", f"{code}-{palette}")
+    p.img.save(folder / "wallpaper.png")
+    caption = (f"{code} as your lock screen.\n\n{HASHTAGS}")
+    return _finish(folder, "wallpaper", "print", None, ["wallpaper.png"], caption,
+                   {**info, "pixels": [W, H], "palette": palette})
+
+
+def plotter(code: str, points: int = 4000, log: Log = _quiet) -> Product:
+    """A pen-plotter drawing: the attractor as clean SVG dots.
+
+    One dot per orbit point — a discrete map's orbit hops, so joining the
+    points would be a scribble; stipple is the honest plotter form. Black on
+    white, ready to plot or laser-cut. (3D-printed sculpture is a separate,
+    physical step; nothing to render for it here.)
+    """
+    from content import plotter as PL
+
+    code = clean(code)
+    info = _info(code)
+    pts = PL.orbit_points(info["coefficients"], points=points)
+    if len(pts) == 0:
+        raise ValueError(f"{code} diverges: nothing to draw")
+    svg = PL.to_svg(pts, code=code)
+    folder = _folder("plotter", code)
+    (folder / "drawing.svg").write_text(svg)
+    caption = (f"{code} as a pen drawing.\n\n{len(pts):,} dots, one per orbit point. "
+               f"Black on white, ready to plot.\n\n{HASHTAGS}")
+    return _finish(folder, "plotter", "vector", None, ["drawing.svg"], caption,
+                   {**info, "points": len(pts), "dots": len(pts)})
 
 
 # ---------------------------------------------------------------------------

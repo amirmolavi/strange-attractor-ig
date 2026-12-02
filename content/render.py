@@ -182,7 +182,8 @@ def fit_view(b: Array, box: Box, rotate: bool = False, margin: float = 0.04) -> 
 class Canvas:
     """Accumulates a supersampled hit-count histogram (plus jump directions)."""
 
-    def __init__(self, width: int, height: int, view: View, ss: int = 1, directions: bool = False):
+    def __init__(self, width: int, height: int, view: View, ss: int = 1, directions: bool = False,
+                 weights: bool = False):
         self.width, self.height = width, height
         self.view = view
         self.ss = ss
@@ -192,12 +193,20 @@ class Canvas:
         if directions:
             self.cos = np.zeros(self.w * self.h)
             self.sin = np.zeros(self.w * self.h)
+        # Optional per-point scalar (age, speed, ...) summed alongside counts,
+        # so a pixel's mean weight can colour it. See add() / shade_mode().
+        self.wsum = np.zeros(self.w * self.h) if weights else None
 
     @classmethod
     def for_spec(cls, s: Spec, view: View, palette: str, ss: int = 1) -> "Canvas":
         return cls(s.width, s.height, view, ss=ss, directions=palette == "spectrum")
 
-    def add(self, xs: Array, ys: Array) -> None:
+    def add(self, xs: Array, ys: Array, weights: Array | None = None) -> None:
+        """Bin points into the histogram (and, if given, sum `weights` per pixel).
+
+        `weights` must match `xs`/`ys` in shape; it is how colour-by-property
+        modes (age, speed) learn what each point was.
+        """
         u, w = self.view.to_px(xs, ys)
         u, w = u * self.ss, w * self.ss
         ok = np.isfinite(u) & np.isfinite(w) & (u >= 0) & (u < self.w) & (w >= 0) & (w < self.h)
@@ -216,6 +225,10 @@ class Canvas:
         if self.directions:
             self.cos += np.bincount(idx, weights=np.cos(ang[ok]), minlength=size)
             self.sin += np.bincount(idx, weights=np.sin(ang[ok]), minlength=size)
+        if weights is not None:
+            if self.wsum is None:
+                raise ValueError("canvas was created without weights=True")
+            self.wsum += np.bincount(idx, weights=np.asarray(weights)[ok], minlength=size)
 
     def fill(self, orbits: Orbits, points: int, chunk_steps: int = 128) -> None:
         """Draw roughly `points` points from `orbits`, in memory-bounded chunks."""
@@ -227,11 +240,55 @@ class Canvas:
             self.add(*orbits.advance(k))
             steps -= k
 
+    def fill_weighted(self, orbits: Orbits, points: int, mode: str,
+                      chunk_steps: int = 128) -> None:
+        """Like fill(), but each point also carries a scalar weight for shade_mode().
+
+        mode "age": the weight is the iteration index, so the shape colours
+        itself rainbow as it is drawn. mode "speed": the weight is how far the
+        point jumped in one step, so fast stretches stand out.
+        """
+        if mode not in ("age", "speed"):
+            raise ValueError(f"fill_weighted needs mode 'age' or 'speed', got {mode!r}")
+        if orbits.empty:
+            return
+        steps = max(1, points // orbits.x.size)
+        step = 0
+        prev: tuple[Array, Array] | None = None
+        while steps > 0:
+            k = min(chunk_steps, steps)
+            xs, ys = orbits.advance(k)
+            if mode == "age":
+                w = (step + np.arange(k))[:, None] * np.ones_like(xs)
+            else:
+                w = np.zeros_like(xs)
+                if prev is not None:
+                    w[0] = np.hypot(xs[0] - prev[0], ys[0] - prev[1])
+                w[1:] = np.hypot(np.diff(xs, axis=0), np.diff(ys, axis=0))
+                prev = (xs[-1], ys[-1])
+            # NaN points (diverged orbits) carry no weight; add() drops them.
+            w = np.where(np.isfinite(xs) & np.isfinite(ys), w, 0.0)
+            self.add(xs, ys, weights=w)
+            step += k
+            steps -= k
+
     def _grid(self, flat: Array) -> Array:
         g = flat.reshape(self.h, self.w)
         if self.ss > 1:
             g = g.reshape(self.height, self.ss, self.width, self.ss).sum(axis=(1, 3))
         return g
+
+    def exposure_ref(self, blur: int = 1) -> float:
+        """The 99.6th-percentile lit log-density: pin it to stop flicker.
+
+        shade() computes this per frame; when many frames share one scene
+        (a zoom dive), compute it once from the first frame and pass it as
+        `ref` to every shade() so brightness stays put as the view changes.
+        """
+        d = _blur(self._grid(self.counts).astype(np.float32), blur)
+        ld = np.log1p(d)
+        lit = ld[ld > 0]
+        return float(np.percentile(lit, 99.6)) if lit.size else 1.0
 
     def shade(self, palette: str = "ember", gamma: float = 0.6, ref: float | None = None,
               blur: int = 1) -> NDArray[np.uint8]:
@@ -260,18 +317,80 @@ class Canvas:
             rgb = _hsv_to_rgb(hue, sat, t)
         return (np.clip(rgb, 0, 1) * 255).astype(np.uint8)
 
+    def shade_mode(self, mode: str, palette: str = "ember", gamma: float = 0.6,
+                   ref: float | None = None, blur: int = 1) -> NDArray[np.uint8]:
+        """Colour the histogram by a property of the orbit, not just density.
+
+        mode "palette" is the original look (delegates to shade()). mode "heat"
+        is a heat-glow: density itself picks the colour, black → red → orange →
+        yellow → white. modes "age" and "speed" need weights (see
+        fill_weighted): the mean weight per pixel picks a rainbow hue while
+        density still sets the brightness, so the shape draws itself in colour
+        over time, or fast stretches stand out.
+        """
+        if mode == "palette":
+            return self.shade(palette, gamma=gamma, ref=ref, blur=blur)
+        d = _blur(self._grid(self.counts).astype(np.float32), blur)
+        ld = np.log1p(d)
+        if ref is None:
+            lit = ld[ld > 0]
+            ref = float(np.percentile(lit, 99.6)) if lit.size else 1.0
+        t = np.clip(ld / np.float32(max(ref, 1e-9)), 0.0, 1.0) ** np.float32(gamma)
+        if mode == "heat":
+            lut8 = (_heat_lut() * 255).round().astype(np.uint8)
+            return lut8[(t * 1023).astype(np.int32)]
+        if mode in ("age", "speed"):
+            if self.wsum is None:
+                raise ValueError(f"shade_mode({mode!r}) needs weights: fill_weighted first")
+            counts = self._grid(self.counts)
+            mean = np.where(counts > 0, self._grid(self.wsum) / np.maximum(counts, 1), 0.0)
+            # Rank-normalise the mean weight over lit pixels: a linear stretch
+            # would leave most pixels bunched at one hue, because the mean
+            # age/speed is bell-shaped. Ranks spread the rainbow evenly, so
+            # the shape really does draw itself in colour.
+            lit = mean[counts > 0]
+            order = np.argsort(lit)
+            ranks = np.empty_like(lit)
+            ranks[order] = np.arange(len(lit)) / max(len(lit) - 1, 1)
+            norm = np.zeros_like(mean)
+            norm[counts > 0] = ranks
+            hue = 0.75 * norm  # red (young / slow) -> violet (old / fast)
+            rgb = _hsv_to_rgb(hue, np.full_like(t, 0.85), t)
+            return (np.clip(rgb, 0, 1) * 255).astype(np.uint8)
+        raise ValueError(f"unknown colour mode {mode!r}; choose palette, heat, age or speed")
+
+
+COLOR_MODES = ("palette", "heat", "age", "speed")
+
 
 def draw_attractor(coeffs, s: Spec, box: Box, palette: str = "ember", points: int = 3_000_000,
                    ss: int = 1, rotate: bool = False, gamma: float = 0.6, seeds: int = 8192,
-                   b: Array | None = None) -> tuple[NDArray[np.uint8], View | None]:
-    """Full-canvas image with the attractor fitted into `box` (black if it diverges)."""
+                   b: Array | None = None, color_mode: str = "palette"
+                   ) -> tuple[NDArray[np.uint8], View | None]:
+    """Full-canvas image with the attractor fitted into `box` (black if it diverges).
+
+    color_mode "palette" is the original density-through-a-palette look.
+    "heat" colours density itself (black → red → yellow → white); "age" and
+    "speed" colour each point by its iteration index or jump length, so the
+    shape draws itself in rainbow over time, or fast stretches stand out.
+    """
+    if color_mode not in COLOR_MODES:
+        raise ValueError(f"unknown colour mode {color_mode!r}; choose from {COLOR_MODES}")
     b = bounds(coeffs, rotate) if b is None else b
     if b is None:
         return np.zeros((s.height, s.width, 3), np.uint8), None
     view = fit_view(b, box, rotate)
-    canvas = Canvas.for_spec(s, view, palette, ss=ss)
-    canvas.fill(Orbits(coeffs, seeds=seeds), points)
-    return canvas.shade(palette, gamma=gamma), view
+    if color_mode == "palette":
+        canvas = Canvas.for_spec(s, view, palette, ss=ss)
+        canvas.fill(Orbits(coeffs, seeds=seeds), points)
+        return canvas.shade(palette, gamma=gamma), view
+    canvas = Canvas(s.width, s.height, view, ss=ss, weights=color_mode in ("age", "speed"))
+    orbits = Orbits(coeffs, seeds=seeds)
+    if color_mode in ("age", "speed"):
+        canvas.fill_weighted(orbits, points, color_mode)
+    else:
+        canvas.fill(orbits, points)
+    return canvas.shade_mode(color_mode, gamma=gamma), view
 
 
 def draw_tile(coeffs, w: int, h: int, palette: str, points: int) -> NDArray[np.uint8]:
@@ -306,6 +425,20 @@ def lut(palette: str, n: int = 1024) -> Array:
         arr = np.asarray(stops, dtype=np.float64) / 255
         _luts[palette] = np.stack([np.interp(t, pos, arr[:, i]) for i in range(3)], axis=1)
     return _luts[palette]
+
+
+_HEAT_STOPS = [(0, 0, 0), (40, 0, 0), (140, 10, 0), (220, 60, 0), (255, 140, 0),
+               (255, 210, 60), (255, 245, 180), (255, 255, 255)]
+
+
+def _heat_lut(n: int = 1024) -> Array:
+    """Black → dark red → orange → yellow → white, for the heat-glow mode."""
+    if "heat" not in _luts:
+        pos = np.linspace(0, 1, len(_HEAT_STOPS))
+        t = np.linspace(0, 1, n)
+        arr = np.asarray(_HEAT_STOPS, dtype=np.float64) / 255
+        _luts["heat"] = np.stack([np.interp(t, pos, arr[:, i]) for i in range(3)], axis=1)
+    return _luts["heat"]
 
 
 def palette_color(palette: str, t: float) -> tuple[int, int, int]:
